@@ -1635,14 +1635,23 @@
     var driver = cutPod || workPod;
     this._frame++;
 
+    /* The visible band in host coordinates: the host spans the whole
+     * document, so the viewport's slice of it starts at -rr.top and
+     * runs window.innerHeight tall. Band tests against rr.height
+     * measured the document instead of the screen — a target in the
+     * middle of a long page counted as in band while sitting
+     * off-screen, so a pod stood beside it off-screen and never drove
+     * the scroll to it (issue #1039). _drawBubbles clips by the
+     * window the same way. */
+    var visTop = -rr.top, visBot = visTop + (window.innerHeight || rr.height);
     var beside = function (b, force) {
       var cx = b.left - rr.left + b.width / 2;
       var cy = b.top - rr.top + b.height / 2;
-      if (force) cy = clamp(cy, 80, rr.height - 120);
-      else if (cy < 58 || cy > rr.height - 60) return null;
+      if (force) cy = clamp(cy, visTop + 80, visBot - 120);
+      else if (cy < visTop + 58 || cy > visBot - 60) return null;
       var side = cx > rr.width * 0.44 ? -1 : 1;
       return { ax: clamp(cx + side * (Math.min(b.width, 300) / 2 + 42), -8, rr.width - self.podSize + 8),
-        ay: clamp(cy - self.podSize / 2, 52, rr.height - 60), cx: cx, cy: cy };
+        ay: clamp(cy - self.podSize / 2, visTop + 52, visBot - 60), cx: cx, cy: cy };
     };
 
     this.pods.forEach(function (p) {
@@ -1656,7 +1665,7 @@
       if (p.state !== 'idle' && p.targetEl && self.host.contains(p.targetEl)) {
         var b = p.targetEl.getBoundingClientRect();
         var rawCy = b.top - rr.top + b.height / 2;
-        var offBand = rawCy < 58 || rawCy > rr.height - 60;
+        var offBand = rawCy < visTop + 58 || rawCy > visBot - 60;
         var r = beside(b, p.state === 'cutin');
         if (r) { ax = r.ax; ay = r.ay; active = true; if (!offBand) tc = r; }
         /* A pod that needs to see something off-screen scrolls the host to it,
@@ -1906,9 +1915,26 @@
      * viewport (issue #559). */
     var docScroller = this.scroller === document.documentElement || this.scroller === document.scrollingElement;
     var offset = rect.top - rs.top + (docScroller ? 0 : this.scroller.scrollTop);
-    var want = offset - rs.height * 0.42;
+    /* The aim height is the scroller's VISIBLE height. A document
+     * scroller's bounding rect spans the whole document, so aiming
+     * at rs.height * 0.42 aimed at 42% of the document: deep targets
+     * stopped a page or more short of the viewport, worst at phone
+     * width where the document runs several viewports tall (issue
+     * #1039). The window height is the document scroller's visible
+     * height (the same clip _drawBubbles applies to the host box);
+     * an inner scroller's rect height already is its visible height. */
+    var viewH = docScroller ? (window.innerHeight || rs.height) : rs.height;
+    /* A target taller than the visible height can never be centered:
+     * pin its top at the header guard (44, the same guard _drawSpot
+     * draws inside) so it spans the viewport — the landing
+     * convention the tour's correction used to apply after the fact
+     * (issue #559), now the drive's own aim, so the presentation
+     * scroll, the pod's follow drive and the tour's landing check
+     * all aim at the same place instead of fighting. */
+    var want = rect.height > viewH ? offset - 44 : offset - viewH * 0.42;
     var cur = this.scroller.scrollTop;
     if (Math.abs(want - cur) > 3) this.scroller.scrollTop = cur + clamp((want - cur) * 0.055, -(speed || 9), speed || 9);
+    return want - this.scroller.scrollTop;
   };
   PodPatrol.prototype.yieldScroll = function (ms) {
     this._userScrollUntil = performance.now() + (ms == null ? 2600 : ms);
@@ -1918,13 +1944,22 @@
   /* Public: let a pod take the wheel and bring something into view. */
   PodPatrol.prototype.scrollTo = function (target, ms) {
     var el = this._resolve(target); if (!el || !this.scroller) return;
-    var self = this, until = performance.now() + (ms || 1400);
+    var self = this;
     /* An explicit request overrides the user-scroll yield. */
     this._userScrollUntil = 0;
     clearInterval(this._driveTimer);
+    /* The drive steps at most ~12px per tick, so the old flat window
+     * (1400ms, ~1000px of travel) stranded deep targets mid-page and
+     * no retry of the same request could arrive (issue #1039). With
+     * no explicit ms the drive now runs until the aim is reached,
+     * bounded by a hard cap so a page that keeps shifting under the
+     * drive cannot scroll forever; an explicit ms stays the caller's
+     * own hard window. */
+    var until = performance.now() + (ms || 9000);
     this._driveTimer = setInterval(function () {
       if (performance.now() > until || !self.host.contains(el)) { clearInterval(self._driveTimer); return; }
-      self._drive(el.getBoundingClientRect(), 12);
+      var remaining = self._drive(el.getBoundingClientRect(), 12);
+      if (remaining != null && Math.abs(remaining) <= 3) clearInterval(self._driveTimer);
     }, 16);
   };
 
