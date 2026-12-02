@@ -1895,7 +1895,18 @@
     if (!this.scroller) return;
     if (this._userScrollUntil && performance.now() < this._userScrollUntil) return;
     var rs = this.scroller.getBoundingClientRect();
-    var want = rect.top - rs.top + this.scroller.scrollTop - rs.height * 0.42;
+    /* The target's offset within the scroller's content. For an
+     * inner scroller the box sits still in the viewport, so the
+     * offset is rect.top - rs.top + scrollTop. When the scroller IS
+     * the document, its box moves with the scroll (rs.top is already
+     * -scrollTop), so rect.top - rs.top alone is the offset — adding
+     * scrollTop counts the scroll twice, the computed want grows
+     * with scrollTop itself, and the drive can never converge: it
+     * ran the page to its bottom and left the target above the
+     * viewport (issue #559). */
+    var docScroller = this.scroller === document.documentElement || this.scroller === document.scrollingElement;
+    var offset = rect.top - rs.top + (docScroller ? 0 : this.scroller.scrollTop);
+    var want = offset - rs.height * 0.42;
     var cur = this.scroller.scrollTop;
     if (Math.abs(want - cur) > 3) this.scroller.scrollTop = cur + clamp((want - cur) * 0.055, -(speed || 9), speed || 9);
   };
